@@ -1,0 +1,16 @@
+{
+  "name": "gbg-go-web-reference-server",
+  "version": "1.0.0",
+  "description": "Companion server for the GBG Go Web Reference app. Demonstrates journey URL creation using the Core SDK.",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@gbg/go-core": "0.0.1-alpha.18",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.0",
+    "express": "^4.22.1"
+  }
+}
