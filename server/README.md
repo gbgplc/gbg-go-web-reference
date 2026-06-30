@@ -82,7 +82,7 @@ server-side avoids needless credential exposure.
 **What it does internally**:
 
 1. `client.journeys.start({ resourceId, context })` — create the journey
-2. `client.devices.add({ instanceId, scope: ["mobile"] })` — register a device
+2. `client.devices.add({ instanceId, scope: ["any"] })` — register a device
 3. `client.devices.connect({...})` — obtain the end-user token
 4. `unauthenticatedClient.interactions.fetch({...})` — validate the session
 
@@ -98,8 +98,9 @@ server-side avoids needless credential exposure.
 
 ## Functional parity with iOS / Android reference servers
 
-This server is functionally identical to the companion servers in
+This server is functionally equivalent to the companion servers in
 [`gbg-go-ios-reference`](https://github.com/gbgplc/gbg-go-ios-reference) and
-[`gbg-go-android-reference`](https://github.com/gbgplc/gbg-go-android-reference) —
-only the device naming differs (`"Web Reference App"`) so the audit trail
-on the GBG side reflects which host produced the session.
+[`gbg-go-android-reference`](https://github.com/gbgplc/gbg-go-android-reference).
+Web-appropriate differences: `scope: ["any"]` instead of `["mobile"]`, and
+`deviceName: "Web Reference App"` so the device audit trail on the GBG side
+reflects which host produced the session.

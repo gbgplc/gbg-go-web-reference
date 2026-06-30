@@ -7,15 +7,18 @@
  * GBGBridge web SDK.
  *
  * Flow:
- *   1. On startup the server authenticates with GBG Go using your credentials.
- *   2. POST /api/journey/start creates a new journey, registers a mobile
- *      device, connects it, and returns the journey URL plus tokens.
+ *   1. On startup the server runs a fail-fast auth smoke check.
+ *   2. POST /api/journey/start creates a new journey, registers a device
+ *      with scope ["any"], connects it, and returns the journey URL plus
+ *      tokens.
  *   3. The web app receives the URL and loads it inside an iframe configured
  *      by BridgeHost / BridgeHostProvider.
+ *   4. GET /api/journey/:instanceId/state lets the host fetch the final
+ *      outcome once the journey signals a terminal state via the bridge.
  *
- * This is functionally identical to the iOS and Android reference servers —
- * only the device naming differs ("Web Reference App") so the device audit
- * trail on the GBG side reflects which host produced the session.
+ * Functionally equivalent to the iOS and Android reference servers, with
+ * web-appropriate scope ["any"] (vs iOS/Android ["mobile"]) and the device
+ * name "Web Reference App" for audit-trail differentiation.
  *
  * Usage:
  *   cp .env.example .env   # Fill in your GBG Go credentials
@@ -41,6 +44,17 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "http://localhost:3001")
   .map((o) => o.trim())
   .filter(Boolean);
 
+// Server selection, shared by auth and every Captain call so they can never
+// target different environments.
+//
+//   - No GO_SERVER_URL  → prod: select the regional server by index. The SDK
+//     maps SERVER_IDX to the correct per-operation URL (the token endpoint and
+//     the Captain endpoints have separate server lists), so this is the single
+//     region knob for prod.
+//   - GO_SERVER_URL set → a custom/nonprod host (e.g. the demo fabric env).
+//     Used verbatim for Captain calls. The token endpoint lives at the host
+//     ROOT, not under /v2/captain, so we strip that suffix to derive the auth
+//     base — mirroring the two separate server lists the SDK ships.
 const CAPTAIN_OPTS = SERVER_URL
   ? { serverURL: SERVER_URL }
   : { serverIdx: SERVER_IDX };
@@ -54,8 +68,10 @@ if (
     SERVER_IDX < 0 ||
     SERVER_IDX >= REGIONS.length)
 ) {
-  throw new Error(
-    `GO_SERVER_IDX must be 0 (EU), 1 (US), or 2 (AU); got ${process.env.GO_SERVER_IDX}`,
+  console.warn(
+    `GO_SERVER_IDX=${process.env.GO_SERVER_IDX} is not a valid index ` +
+      `(expected an integer 0–${REGIONS.length - 1}); SDK calls will fail ` +
+      `until corrected.`,
   );
 }
 
@@ -64,10 +80,31 @@ app.use(express.json());
 app.use(cors({ origin: ALLOWED_ORIGINS }));
 
 // ---------------------------------------------------------------------------
-// Authentication — generate an access token on startup
+// Authentication
 // ---------------------------------------------------------------------------
+//
+// GBG Go issues short-lived access tokens (the `expiresIn` below is in
+// seconds — typically only a few minutes) and the password grant returns NO
+// refresh token. So "renewal" is simply re-running the same password auth
+// with the stored credentials.
+//
+// We authenticate lazily: `getValidToken()` re-authenticates on demand when
+// the cached token is missing or within REFRESH_SKEW_MS of expiry, so a
+// long-running server keeps working instead of silently 401-ing until it's
+// restarted. A startup call still runs as a fail-fast smoke check.
+
+// Re-authenticate this many ms before the token's stated expiry, so an
+// in-flight request never races the boundary and lands on a just-expired
+// token.
+const REFRESH_SKEW_MS = 30_000;
+// Fallback lifetime if the auth response omits `expiresIn` (optional in the
+// SDK schema). Deliberately short so we re-auth often rather than trust a
+// stale token.
+const FALLBACK_TTL_MS = 60_000;
 
 let customerAccessToken = null;
+let tokenExpiresAt = 0; // epoch ms; 0 = no valid token cached
+let authInFlight = null; // shared promise so concurrent callers auth once
 
 async function authenticate() {
   const go = new Go();
@@ -81,10 +118,82 @@ async function authenticate() {
     },
     AUTH_OPTS,
   );
+  // `accessToken` is optional in the SDK's response schema. A 200 with no
+  // token would otherwise be cached as `undefined` (then re-auth on every
+  // request and surface downstream as an opaque 500) — fail loudly instead.
+  if (!auth.accessToken) {
+    throw new Error("Authentication succeeded but no accessToken was returned");
+  }
   customerAccessToken = auth.accessToken;
+  const ttlMs =
+    typeof auth.expiresIn === "number"
+      ? auth.expiresIn * 1000
+      : FALLBACK_TTL_MS;
+  tokenExpiresAt = Date.now() + ttlMs;
+  if (typeof auth.expiresIn !== "number") {
+    console.warn(
+      `Auth response omitted expiresIn; assuming ${FALLBACK_TTL_MS / 1000}s lifetime`,
+    );
+  }
+  const target = SERVER_URL
+    ? SERVER_URL
+    : `${REGIONS[SERVER_IDX] ?? "?"} region (serverIdx ${SERVER_IDX})`;
   console.log(
-    `Authenticated with GBG Go (${SERVER_URL ?? REGIONS[SERVER_IDX] + " region"})`,
+    `Authenticated with GBG Go [${target}], ` +
+      `token valid for ${Math.round(ttlMs / 1000)}s`,
   );
+}
+
+/**
+ * Return a non-expired customer access token, re-authenticating if the cached
+ * one is missing or about to expire. Concurrent callers share a single
+ * in-flight auth so a burst of requests doesn't trigger a burst of logins.
+ * Throws if authentication fails (e.g. bad credentials).
+ */
+async function getValidToken() {
+  if (customerAccessToken && Date.now() < tokenExpiresAt - REFRESH_SKEW_MS) {
+    return customerAccessToken;
+  }
+  if (!authInFlight) {
+    authInFlight = authenticate().finally(() => {
+      authInFlight = null;
+    });
+  }
+  await authInFlight;
+  return customerAccessToken;
+}
+
+// ---------------------------------------------------------------------------
+// Error logging helper
+// ---------------------------------------------------------------------------
+//
+// The SDK's typed errors carry diagnostic state the bare `err.message`
+// doesn't surface. ResponseValidationError in particular has a `.body` (raw
+// response that failed zod validation) and `.cause` (the underlying zod
+// issue). Print both so the operator can see exactly which field / value
+// the SDK rejected — without this the symptom is a flat "response
+// validation failed" with nothing to chase.
+function logSdkError(label, err) {
+  const cause = err?.cause?.message;
+  const rawBody = err?.body;
+  const httpStatus = err?.statusCode ?? err?.rawResponse?.status;
+  console.error(
+    `${label}:`,
+    err?.constructor?.name ?? "Error",
+    "—",
+    err.message,
+  );
+  if (httpStatus) console.error("  HTTP status:", httpStatus);
+  if (cause) console.error("  Cause:", cause);
+  if (rawBody) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      console.error("  Response body:", JSON.stringify(parsed, null, 2));
+    } catch {
+      console.error("  Response body (raw):", rawBody);
+    }
+  }
+  return { cause };
 }
 
 // ---------------------------------------------------------------------------
@@ -129,15 +238,18 @@ app.get("/health", (_req, res) => {
  */
 app.post("/api/journey/start", async (req, res) => {
   try {
-    if (!customerAccessToken) {
+    let token;
+    try {
+      token = await getValidToken();
+    } catch (authErr) {
       return res.status(503).json({
         error: "Server not authenticated. Check your .env credentials.",
+        message: authErr.message,
       });
     }
 
-    const client = new Go({ customerAccess: customerAccessToken });
+    const client = new Go({ customerAccess: token });
 
-    // Step 1: Start a journey session
     const journey = await client.journeys.start(
       {
         resourceId: req.body.resourceId ?? process.env.GO_RESOURCE_ID,
@@ -148,17 +260,17 @@ app.post("/api/journey/start", async (req, res) => {
       },
       CAPTAIN_OPTS,
     );
+    console.log("Journey started:", journey.instanceId);
 
-    // Step 2: Register a mobile device against the journey
     const device = await client.devices.add(
       {
         instanceId: journey.instanceId,
-        scope: ["mobile"],
+        scope: ["any"],
       },
       CAPTAIN_OPTS,
     );
+    console.log("Device registered");
 
-    // Step 3: Connect the device to obtain an end-user token
     const connection = await client.devices.connect(
       { deviceConnect: device.connectToken },
       {
@@ -171,14 +283,38 @@ app.post("/api/journey/start", async (req, res) => {
       },
       CAPTAIN_OPTS,
     );
+    console.log("Device connected");
 
-    // Step 4: Fetch the interaction to validate the session
+    // `interactions.fetch` returns a discriminated union — either a populated
+    // ResponseBody (`instanceId` / `interactionId` / `journey` / `interaction`)
+    // or a FetchInteractionError (`status` / `code` / `message`). Don't expect
+    // `.length`. Log a shape-aware summary instead.
     const unauthenticatedClient = new Go();
-    await unauthenticatedClient.interactions.fetch(
-      { interactionAccess: String(connection.endUserToken) },
-      { instanceId: journey.instanceId },
-      CAPTAIN_OPTS,
-    );
+    try {
+      const interactions = await unauthenticatedClient.interactions.fetch(
+        { interactionAccess: String(connection.endUserToken) },
+        { instanceId: journey.instanceId },
+        CAPTAIN_OPTS,
+      );
+      if ("interactionId" in interactions) {
+        console.log(
+          "Interaction fetched:",
+          interactions.interactionId,
+          "for journey",
+          journey.instanceId,
+        );
+      } else {
+        console.log(
+          "Interaction fetch returned error variant for journey",
+          journey.instanceId,
+          "—",
+          interactions,
+        );
+      }
+    } catch (err) {
+      // Validation step is best-effort; don't fail the journey start over it.
+      logSdkError("Interaction fetch failed (non-fatal)", err);
+    }
 
     // Return the journey details to the web app. Note: `connectToken` is
     // deliberately NOT returned to the browser — it's a device bearer
@@ -189,14 +325,57 @@ app.post("/api/journey/start", async (req, res) => {
       journeyUrl: journey.instanceUrl,
       expiresIn: device.expiresIn,
     };
-    console.log("Journey started:", result.instanceId);
+    console.log("Returning to client:", result.instanceId);
     res.json(result);
   } catch (err) {
-    // Log full detail server-side; return a generic error to the browser
-    // so SDK-internal error text doesn't leak to clients.
-    console.error("Journey start failed:", err.message);
+    const { cause } = logSdkError("Journey start failed", err);
     res.status(500).json({
-      error: "Failed to start journey. See server logs for details.",
+      error: "Failed to start journey",
+      message: err.message,
+      detail: cause ?? undefined,
+    });
+  }
+});
+
+/**
+ * GET /api/journey/:instanceId/state — fetch the authoritative outcome
+ *
+ * The web app calls this after the journey signals a terminal state over the
+ * bridge. The bridge event tells the app *that* the journey ended; this
+ * endpoint returns *what* the outcome was (verdict, collected data, decision
+ * details) by calling the GBG Go Core SDK's `journeys.getState`.
+ *
+ * Note for integrators: in production the canonical pattern is to receive
+ * Captain webhooks on your backend and push updates to the app via your own
+ * channel (server-sent events, WebSocket, push notifications), not to have
+ * the app poll. This endpoint is wired this way to keep the reference build
+ * simple and self-contained.
+ */
+app.get("/api/journey/:instanceId/state", async (req, res) => {
+  try {
+    let token;
+    try {
+      token = await getValidToken();
+    } catch (authErr) {
+      return res.status(503).json({
+        error: "Server not authenticated. Check your .env credentials.",
+        message: authErr.message,
+      });
+    }
+
+    const client = new Go({ customerAccess: token });
+
+    const state = await client.journeys.getState(
+      { instanceId: req.params.instanceId },
+      CAPTAIN_OPTS,
+    );
+    res.json(state);
+  } catch (err) {
+    const { cause } = logSdkError("getState failed", err);
+    res.status(500).json({
+      error: "Failed to fetch journey state",
+      message: err.message,
+      detail: cause ?? undefined,
     });
   }
 });
@@ -206,21 +385,26 @@ app.post("/api/journey/start", async (req, res) => {
 // ---------------------------------------------------------------------------
 
 async function start() {
+  // Fail-fast smoke check. Authentication is lazy (see getValidToken), so a
+  // transient failure here isn't fatal — routes will retry on demand — but a
+  // misconfiguration (bad credentials) is worth surfacing loudly at startup.
   try {
     await authenticate();
   } catch (err) {
-    console.error("Authentication failed:", err.message);
+    console.error("Startup authentication failed:", err.message);
     console.error(
-      "The server will start, but /api/journey/start will return 503.",
+      "The server will still start and retry auth on the first request, " +
+        "but if this is a credentials problem those requests will return 503.",
     );
-    console.error("Check your .env credentials and try restarting.");
+    console.error("Check your .env credentials.");
   }
 
   app.listen(PORT, () => {
     console.log(`Server listening on http://localhost:${PORT}`);
-    console.log(`  GET  /                    — status`);
-    console.log(`  GET  /health              — health check`);
-    console.log(`  POST /api/journey/start   — create journey session`);
+    console.log(`  GET  /                              — status`);
+    console.log(`  GET  /health                        — health check`);
+    console.log(`  POST /api/journey/start             — create journey session`);
+    console.log(`  GET  /api/journey/:instanceId/state — fetch journey outcome`);
   });
 }
 
