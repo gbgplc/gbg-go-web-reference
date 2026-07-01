@@ -1,0 +1,25 @@
+{
+  "name": "gbg-go-web-reference-app",
+  "version": "1.0.0",
+  "description": "React reference app for the GBG Go Web Bridge SDK. Loads a journey URL from the companion server and exercises the bridge contract.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@gbg/go-bridge-web": "file:../packages/bridge-sdk",
+    "@gbg/go-bridge-web-react": "file:../packages/bridge-sdk-react",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "typescript": "^5.6.0",
+    "vite": "^6.0.0"
+  }
+}

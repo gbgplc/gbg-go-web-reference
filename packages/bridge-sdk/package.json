@@ -1,0 +1,18 @@
+{
+  "name": "@gbg/go-bridge-web",
+  "version": "0.1.0-local",
+  "description": "Local copy of the GBG Go Web Bridge SDK shipped with the reference build. Swap to the published @gbg/go-bridge-web package when it lands on npm.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {}
+}

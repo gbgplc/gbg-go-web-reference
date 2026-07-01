@@ -1,0 +1,16 @@
+{
+  "name": "gbg-go-web-reference",
+  "version": "1.0.0",
+  "description": "Reference build for the GBG Go Web Bridge SDK. See README.md.",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "app"
+  ],
+  "scripts": {
+    "dev:server": "cd server && node index.mjs",
+    "dev:app": "npm --workspace gbg-go-web-reference-app run dev",
+    "build": "npm --workspace gbg-go-web-reference-app run build"
+  }
+}
