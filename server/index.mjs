@@ -242,9 +242,11 @@ app.post("/api/journey/start", async (req, res) => {
     try {
       token = await getValidToken();
     } catch (authErr) {
+      // Detail is logged server-side via getValidToken → authenticate;
+      // return a generic response to avoid leaking auth internals.
+      console.error("Auth failed on /api/journey/start:", authErr.message);
       return res.status(503).json({
-        error: "Server not authenticated. Check your .env credentials.",
-        message: authErr.message,
+        error: "Server not authenticated. See server logs for details.",
       });
     }
 
@@ -296,12 +298,18 @@ app.post("/api/journey/start", async (req, res) => {
         { instanceId: journey.instanceId },
         CAPTAIN_OPTS,
       );
-      if ("interactionId" in interactions) {
+      // Success and error variants are distinguished by whether the
+      // response carries an error `code` field. Keying on the presence of
+      // any specific success field (e.g. `interactionId`) is fragile —
+      // valid success responses may carry only `journey`/`interaction`.
+      if (!("code" in interactions)) {
         console.log(
-          "Interaction fetched:",
-          interactions.interactionId,
-          "for journey",
+          "Interaction fetched for journey",
           journey.instanceId,
+          "—",
+          "interactionId" in interactions
+            ? interactions.interactionId
+            : "(success without interactionId)",
         );
       } else {
         console.log(
@@ -328,11 +336,13 @@ app.post("/api/journey/start", async (req, res) => {
     console.log("Returning to client:", result.instanceId);
     res.json(result);
   } catch (err) {
-    const { cause } = logSdkError("Journey start failed", err);
+    // Full detail (SDK error class, HTTP status, cause, response body)
+    // is printed to the server log via logSdkError. Do NOT echo it to the
+    // client — SDK-internal error text and rejected-field detail are a
+    // footgun in code marketed around credential hygiene.
+    logSdkError("Journey start failed", err);
     res.status(500).json({
-      error: "Failed to start journey",
-      message: err.message,
-      detail: cause ?? undefined,
+      error: "Failed to start journey. See server logs for details.",
     });
   }
 });
@@ -340,16 +350,23 @@ app.post("/api/journey/start", async (req, res) => {
 /**
  * GET /api/journey/:instanceId/state — fetch the authoritative outcome
  *
- * The web app calls this after the journey signals a terminal state over the
- * bridge. The bridge event tells the app *that* the journey ended; this
- * endpoint returns *what* the outcome was (verdict, collected data, decision
- * details) by calling the GBG Go Core SDK's `journeys.getState`.
+ * ⚠️ AUTHORIZATION REQUIRED — this endpoint has NO authorization check.
+ * `journeys.getState` runs with the customer-wide access token, so any
+ * client that can reach the server can fetch the outcome (verdict,
+ * collected data, decision details — i.e. identity-verification PII) for
+ * ANY instanceId in the customer account, given only the ID. Instance
+ * IDs are unguessable random strings, which mitigates but does not fix
+ * the risk — they leak via URLs, referrers, logs, browser history.
+ *
+ * Before exposing beyond localhost you MUST bind this lookup to the
+ * session that created the instance (or otherwise gate it) — otherwise
+ * this is an IDOR over journey outcomes.
  *
  * Note for integrators: in production the canonical pattern is to receive
- * Captain webhooks on your backend and push updates to the app via your own
- * channel (server-sent events, WebSocket, push notifications), not to have
- * the app poll. This endpoint is wired this way to keep the reference build
- * simple and self-contained.
+ * Captain webhooks on your backend and push updates to the app via your
+ * own channel (server-sent events, WebSocket, push notifications), not to
+ * have the app poll. This endpoint is wired the simple polling way to
+ * keep the reference build self-contained.
  */
 app.get("/api/journey/:instanceId/state", async (req, res) => {
   try {
@@ -357,9 +374,9 @@ app.get("/api/journey/:instanceId/state", async (req, res) => {
     try {
       token = await getValidToken();
     } catch (authErr) {
+      console.error("Auth failed on /api/journey/state:", authErr.message);
       return res.status(503).json({
-        error: "Server not authenticated. Check your .env credentials.",
-        message: authErr.message,
+        error: "Server not authenticated. See server logs for details.",
       });
     }
 
@@ -371,11 +388,9 @@ app.get("/api/journey/:instanceId/state", async (req, res) => {
     );
     res.json(state);
   } catch (err) {
-    const { cause } = logSdkError("getState failed", err);
+    logSdkError("getState failed", err);
     res.status(500).json({
-      error: "Failed to fetch journey state",
-      message: err.message,
-      detail: cause ?? undefined,
+      error: "Failed to fetch journey state. See server logs for details.",
     });
   }
 });
@@ -385,11 +400,14 @@ app.get("/api/journey/:instanceId/state", async (req, res) => {
 // ---------------------------------------------------------------------------
 
 async function start() {
-  // Fail-fast smoke check. Authentication is lazy (see getValidToken), so a
-  // transient failure here isn't fatal — routes will retry on demand — but a
-  // misconfiguration (bad credentials) is worth surfacing loudly at startup.
+  // Fail-fast smoke check. Route through `getValidToken()` (not
+  // `authenticate()` directly) so the `authInFlight` guard covers this
+  // call too — otherwise a request arriving during startup would race
+  // and trigger a second concurrent login, defeating the "burst of
+  // requests auths once" contract in the exact cold-start window when
+  // a burst is most likely.
   try {
-    await authenticate();
+    await getValidToken();
   } catch (err) {
     console.error("Startup authentication failed:", err.message);
     console.error(
