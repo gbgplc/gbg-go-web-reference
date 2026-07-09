@@ -109,6 +109,12 @@ app.get("/health", (_req, res) => {
 /**
  * POST /api/journey/start — create a new journey session
  *
+ * ⚠️ UNAUTHENTICATED — this endpoint is open to anyone that can reach the
+ * server. Acceptable for a localhost reference build, but before exposing
+ * beyond localhost you MUST add authentication (session / API key / etc).
+ * Otherwise anyone who can reach the server can start journeys against
+ * your GBG quota.
+ *
  * Request body (all fields optional):
  *   {
  *     "resourceId": "a4c68509c24789888eb466@latest"
@@ -118,7 +124,6 @@ app.get("/health", (_req, res) => {
  *   {
  *     "instanceId": "PiIuACmx8Q8R7qPnAkLAqBAT",
  *     "journeyUrl": "https://...",
- *     "connectToken": "s4FUx8Ny...",
  *     "expiresIn": 120
  *   }
  */
@@ -175,20 +180,23 @@ app.post("/api/journey/start", async (req, res) => {
       CAPTAIN_OPTS,
     );
 
-    // Return the journey details to the web app
+    // Return the journey details to the web app. Note: `connectToken` is
+    // deliberately NOT returned to the browser — it's a device bearer
+    // credential the browser has no use for; keeping it server-side avoids
+    // needless exposure.
     const result = {
       instanceId: journey.instanceId,
       journeyUrl: journey.instanceUrl,
-      connectToken: device.connectToken,
       expiresIn: device.expiresIn,
     };
     console.log("Journey started:", result.instanceId);
     res.json(result);
   } catch (err) {
+    // Log full detail server-side; return a generic error to the browser
+    // so SDK-internal error text doesn't leak to clients.
     console.error("Journey start failed:", err.message);
     res.status(500).json({
-      error: "Failed to start journey",
-      message: err.message,
+      error: "Failed to start journey. See server logs for details.",
     });
   }
 });

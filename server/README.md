@@ -71,10 +71,13 @@ to mount the iframe.
 {
   "instanceId": "PiIuACmx8Q8R7qPnAkLAqBAT",
   "journeyUrl": "https://...",
-  "connectToken": "s4FUx8Ny...",
   "expiresIn": 120
 }
 ```
+
+Note: `connectToken` (the device bearer credential) is deliberately not
+returned to the browser — the browser has no use for it, and keeping it
+server-side avoids needless credential exposure.
 
 **What it does internally**:
 
@@ -88,8 +91,10 @@ to mount the iframe.
 - **Server starts but `/api/journey/start` returns 503** — startup
   authentication failed. Check `GO_CLIENT_ID/SECRET/USERNAME/PASSWORD` in
   `.env`, then restart.
-- **`/api/journey/start` returns 500 with a message** — the GBG Go API call
-  itself failed. The error body includes the SDK's message verbatim.
+- **`/api/journey/start` returns 500** — the GBG Go API call failed. Full
+  details (SDK error class, HTTP status, body) are printed to the server
+  logs; the client response is a generic error to avoid leaking SDK-internal
+  detail to the browser.
 
 ## Functional parity with iOS / Android reference servers
 

@@ -22,7 +22,6 @@ const CAPABILITIES: CapabilityMap = {
 interface JourneyResponse {
   instanceId: string;
   journeyUrl: string;
-  connectToken: string;
   expiresIn: number;
 }
 
@@ -30,7 +29,6 @@ interface JourneyState {
   status: "loading" | "ready" | "error";
   instanceId?: string;
   journeyUrl?: string;
-  connectToken?: string;
   expiresIn?: number;
   error?: string;
 }
@@ -59,7 +57,6 @@ function App() {
           status: "ready",
           instanceId: body.instanceId,
           journeyUrl: body.journeyUrl,
-          connectToken: body.connectToken,
           expiresIn: body.expiresIn,
         }),
       )
@@ -231,8 +228,14 @@ function DemoPanel({ allowedOrigins }: { allowedOrigins: string[] }) {
     );
   };
 
-  useBridgeHostEvent("journey.lifecycle", (data) => {
-    append("event", `journey.lifecycle ${JSON.stringify(data)}`);
+  useBridgeHostEvent("journey.started", (data) => {
+    append("event", `journey.started ${JSON.stringify(data)}`);
+  });
+  useBridgeHostEvent("journey.completed", (data) => {
+    append("event", `journey.completed ${JSON.stringify(data)}`);
+  });
+  useBridgeHostEvent("journey.failed", (data) => {
+    append("event", `journey.failed ${JSON.stringify(data)}`);
   });
 
   useBridgeCapability("camera.document.capture", {
@@ -273,7 +276,9 @@ function DemoPanel({ allowedOrigins }: { allowedOrigins: string[] }) {
         <h2 style={{ fontSize: 14, marginBottom: 6 }}>Wired hooks</h2>
         <ul style={{ fontFamily: "monospace", fontSize: 12, paddingLeft: 16 }}>
           <li>
-            <strong>useBridgeHostEvent</strong>(<code>journey.lifecycle</code>)
+            <strong>useBridgeHostEvent</strong>(
+            <code>journey.started</code> / <code>journey.completed</code> /{" "}
+            <code>journey.failed</code>)
           </li>
           <li>
             <strong>useBridgeCapability</strong>(
@@ -301,8 +306,14 @@ function DemoPanel({ allowedOrigins }: { allowedOrigins: string[] }) {
         </ul>
 
         <h3 style={{ fontSize: 13, marginTop: 12, marginBottom: 4 }}>
-          Host state
+          Host state{" "}
+          <span style={{ color: "#999", fontWeight: "normal", fontSize: 11 }}>
+            (snapshot at render)
+          </span>
         </h3>
+        {/* BridgeHost mutates these counters imperatively (no React
+            subscription), so they only reflect fresh values when the panel
+            re-renders for another reason — e.g. a log append. Not a live view. */}
         <ul style={{ fontFamily: "monospace", fontSize: 12, paddingLeft: 16 }}>
           <li>protocol: {BridgeHost.PROTOCOL_VERSION}</li>
           <li>hostVersion: {host?.hostVersion ?? "—"}</li>
