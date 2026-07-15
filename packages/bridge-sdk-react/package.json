@@ -1,0 +1,27 @@
+{
+  "name": "@gbg/go-bridge-web-react",
+  "version": "0.1.0-local",
+  "description": "Local copy of the GBG Go Web Bridge React wrapper shipped with the reference build. Swap to the published @gbg/go-bridge-web-react package when it lands on npm.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@gbg/go-bridge-web": ">=0.1.0",
+    "react": "19.x"
+  },
+  "devDependencies": {
+    "@gbg/go-bridge-web": "*",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0"
+  }
+}
