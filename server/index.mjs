@@ -44,23 +44,31 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "http://localhost:3001")
   .map((o) => o.trim())
   .filter(Boolean);
 
-// Server selection, shared by auth and every Captain call so they can never
-// target different environments.
+// Server selection.
 //
-//   - No GO_SERVER_URL  → prod: select the regional server by index. The SDK
-//     maps SERVER_IDX to the correct per-operation URL (the token endpoint and
-//     the Captain endpoints have separate server lists), so this is the single
-//     region knob for prod.
-//   - GO_SERVER_URL set → a custom/nonprod host (e.g. the demo fabric env).
-//     Used verbatim for Captain calls. The token endpoint lives at the host
-//     ROOT, not under /v2/captain, so we strip that suffix to derive the auth
-//     base — mirroring the two separate server lists the SDK ships.
+// `serverIdx` is only honored by the Go() CONSTRUCTOR (SDKOptions). The
+// per-operation RequestOptions support `serverURL` but NOT `serverIdx` —
+// a `{ serverIdx }` passed there is silently ignored and the call falls
+// back to the client's default server (index 0 = EU). So CAPTAIN_OPTS must
+// be spread into every `new Go(...)` rather than passed per call.
+//
+//   - No GO_SERVER_URL  → prod: select the regional Captain server by index
+//     (0 = EU, 1 = US, 2 = AU).
+//   - GO_SERVER_URL set → a custom/nonprod host (e.g. the demo fabric env),
+//     used verbatim for Captain calls.
+//
+// Auth is different: the token endpoint has its own single-entry server
+// list — the central GBG IdP (api.auth.gbgplc.com) — and only honors a
+// per-operation `serverURL` override. On prod (no GO_SERVER_URL) we pass
+// nothing and the central IdP is used regardless of region. On a custom
+// host the token endpoint lives at the host ROOT, not under /v2/captain,
+// so we strip that suffix to derive the auth base.
 const CAPTAIN_OPTS = SERVER_URL
   ? { serverURL: SERVER_URL }
   : { serverIdx: SERVER_IDX };
 const AUTH_OPTS = SERVER_URL
   ? { serverURL: SERVER_URL.replace(/\/v2\/captain\/?$/, "") }
-  : { serverIdx: SERVER_IDX };
+  : {};
 
 if (
   !SERVER_URL &&
@@ -135,11 +143,13 @@ async function authenticate() {
       `Auth response omitted expiresIn; assuming ${FALLBACK_TTL_MS / 1000}s lifetime`,
     );
   }
-  const target = SERVER_URL
+  const authTarget = SERVER_URL ? AUTH_OPTS.serverURL : "central IdP";
+  const captainTarget = SERVER_URL
     ? SERVER_URL
     : `${REGIONS[SERVER_IDX] ?? "?"} region (serverIdx ${SERVER_IDX})`;
   console.log(
-    `Authenticated with GBG Go [${target}], ` +
+    `Authenticated with GBG Go [auth: ${authTarget}]; ` +
+      `Captain target [${captainTarget}], ` +
       `token valid for ${Math.round(ttlMs / 1000)}s`,
   );
 }
@@ -250,27 +260,21 @@ app.post("/api/journey/start", async (req, res) => {
       });
     }
 
-    const client = new Go({ customerAccess: token });
+    const client = new Go({ customerAccess: token, ...CAPTAIN_OPTS });
 
-    const journey = await client.journeys.start(
-      {
-        resourceId: req.body.resourceId ?? process.env.GO_RESOURCE_ID,
-        context: {
-          subject: {},
-          config: { delivery: "page" },
-        },
+    const journey = await client.journeys.start({
+      resourceId: req.body.resourceId ?? process.env.GO_RESOURCE_ID,
+      context: {
+        subject: {},
+        config: { delivery: "page" },
       },
-      CAPTAIN_OPTS,
-    );
+    });
     console.log("Journey started:", journey.instanceId);
 
-    const device = await client.devices.add(
-      {
-        instanceId: journey.instanceId,
-        scope: ["any"],
-      },
-      CAPTAIN_OPTS,
-    );
+    const device = await client.devices.add({
+      instanceId: journey.instanceId,
+      scope: ["any"],
+    });
     console.log("Device registered");
 
     const connection = await client.devices.connect(
@@ -283,7 +287,6 @@ app.post("/api/journey/start", async (req, res) => {
         },
         connectToken: device.connectToken,
       },
-      CAPTAIN_OPTS,
     );
     console.log("Device connected");
 
@@ -291,12 +294,11 @@ app.post("/api/journey/start", async (req, res) => {
     // ResponseBody (`instanceId` / `interactionId` / `journey` / `interaction`)
     // or a FetchInteractionError (`status` / `code` / `message`). Don't expect
     // `.length`. Log a shape-aware summary instead.
-    const unauthenticatedClient = new Go();
+    const unauthenticatedClient = new Go(CAPTAIN_OPTS);
     try {
       const interactions = await unauthenticatedClient.interactions.fetch(
         { interactionAccess: String(connection.endUserToken) },
         { instanceId: journey.instanceId },
-        CAPTAIN_OPTS,
       );
       // Success and error variants are distinguished by whether the
       // response carries an error `code` field. Keying on the presence of
@@ -380,12 +382,11 @@ app.get("/api/journey/:instanceId/state", async (req, res) => {
       });
     }
 
-    const client = new Go({ customerAccess: token });
+    const client = new Go({ customerAccess: token, ...CAPTAIN_OPTS });
 
-    const state = await client.journeys.getState(
-      { instanceId: req.params.instanceId },
-      CAPTAIN_OPTS,
-    );
+    const state = await client.journeys.getState({
+      instanceId: req.params.instanceId,
+    });
     res.json(state);
   } catch (err) {
     logSdkError("getState failed", err);
