@@ -6,6 +6,7 @@ export default defineConfig({
   server: {
     port: 3001,
     strictPort: true,
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: "http://localhost:3000",

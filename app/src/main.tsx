@@ -74,11 +74,7 @@ function App() {
     }
   }, [journey.journeyUrl]);
 
-  const iframeSrc = useMemo(() => {
-    if (!journey.journeyUrl) return "";
-    const sep = journey.journeyUrl.includes("?") ? "&" : "?";
-    return `${journey.journeyUrl}${sep}targetOrigin=${encodeURIComponent(window.location.origin)}`;
-  }, [journey.journeyUrl]);
+  const iframeSrc = journey.journeyUrl ?? "";
 
   return (
     <main
@@ -188,6 +184,7 @@ function JourneyFrame({
         src={iframeSrc}
         title="GBG Go journey"
         sandbox="allow-scripts allow-same-origin allow-forms"
+        allow="camera; microphone"
         referrerPolicy="no-referrer"
         onLoad={() => setLoadStatus("loaded")}
         onError={() => setLoadStatus("unreachable")}
